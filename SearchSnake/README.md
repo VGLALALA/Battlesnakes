@@ -260,12 +260,89 @@ greedy, 60 games, depth 5, rotating our seat each game (`arena melee 60 5`):
 | The other three combined | 6/60 | 10.0% |
 | *(an even four-way split)* | | *25.0%* |
 
+## How it dies, which is the measurement that matters
+
+A win rate says the snake is losing. It does not say why, and the fixes for
+the different causes have nothing in common. `arena diag` reports elimination
+causes, and it is the only reason the evaluation below got better rather than
+just different:
+
+```
+arena diag 60 15 4
+
+  won 57/60 (95.0%), average 183 turns, average final length 9
+    alive     57  (95%)
+    body       2  (3%)
+    starved    1  (2%)
+```
+
+Zero head-to-head losses. Getting there meant two corrections that a win rate
+alone would have hidden:
+
+- **The length race decides four-snake games.** An intermediate build lost 30%
+  of its games to head-to-heads — and "lost", as opposed to "drawn", means the
+  opponent was strictly longer. It was reaching length 9 by turn 205, getting
+  out-lengthed, and then losing every collision it was drawn into. Area
+  control at 24 per half-cell was simply outvoting food, which is the
+  documented failure mode of control-heavy evaluations. Hence
+  `length_deficit` scored separately from `length`, and `length_margin`
+  treating parity as hungry.
+- **The two formats want opposite things.** Every one of those changes scored
+  at or below even *one-on-one*: with three rivals length keeps you alive
+  through collisions, while in a duel it is mostly a liability and area
+  control decides it. They are all gated on having two or more rivals, which
+  moved duels from 44.2% to 56.7% against the previous evaluation while
+  leaving the melee gain intact.
+
+## Things that sounded right and measured wrong
+
+Kept behind flags in `Features` rather than deleted, with the numbers beside
+them, so the result is reproducible and nobody re-adds them on the reasoning
+that first suggested them. All figures are 40-game four-snake sets:
+
+| | Won | h2h lost |
+| --- | --- | --- |
+| Baseline | 92.5% | 8% |
+| **Evaluation work only** | **95.0%** | **0%** |
+| Minimum Combination Search only | 82.5% | 10% |
+| Extensions only | 80.0% | 20% |
+| All search features | 80.0% | 15% |
+
+**Minimum Combination Search** (vary one opponent at a time, turning `3ⁱ`
+branching into `3·i`) is a published technique and does buy depth. It also
+holds the other opponents at their policy move, which makes it blind to two
+opponents converging at once — precisely how a four-snake game kills you. The
+depth does not pay for that.
+
+**Extensions** fire on "sharp" positions: heads in contact, or almost no room.
+With three rivals nearly every position is sharp, so it stopped being an
+extension and became a uniform slowdown.
+
+Both of these cost about a ply's worth of nominal depth *and* won less. The
+lesson is not that the techniques are bad — they are standard — but that
+"searches deeper" and "plays better" are different claims, and only the second
+one counts.
+
 Throughput (`arena bench`, 11x11, Apple Silicon, single thread):
 
 | Position | 50 ms | 150 ms | 300 ms | Rate |
 | --- | --- | --- | --- | --- |
 | One-on-one | depth 6 | depth 7 | depth 8 | ~1.23M nodes/s |
 | Four snakes | depth 3-4 | depth 4 | depth 4 | ~850k nodes/s |
+
+Search threads root-split across cores: each root move gets its own worker,
+and the winner is taken at the deepest depth *every* worker finished, since
+values from different depths are not comparable. Verified to return an
+identical move and score with 3x the nodes — but parallelism caps at the
+number of root moves, which is three, so fourteen cores buy well under a ply
+rather than anything like a 14x speedup.
+
+The time budget is derived rather than guessed. A fixed margin has to assume
+the worst, which throws away think time on a well-placed server and still
+times out on a badly-placed one. The engine reports what our last reply cost
+end to end (`you.latency`); subtracting what we know we spent thinking leaves
+the network overhead, smoothed — and jumping straight to a worse estimate,
+because under-reacting to a slowdown is what forfeits a move.
 
 Move ordering is what makes alpha-beta worth having: a perfectly ordered tree
 is the square root of an unordered one. Each node tries the move that was best

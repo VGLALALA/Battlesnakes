@@ -11,7 +11,7 @@
 use crate::eval::{self, Weights};
 use crate::fill::{self, Scratch};
 use crate::search::{Config, Searcher};
-use crate::state::{Cell, Dir, Rules, State, DIRS, MAX_SNAKES, NO_CELL, UP};
+use crate::state::{Cell, Death, Dir, Rules, State, DIRS, MAX_SNAKES, NO_CELL, UP};
 
 /// `splitmix64`. Small, seeded, and good enough to place food with.
 #[derive(Clone)]
@@ -266,6 +266,8 @@ pub struct GameResult {
     pub winner: Option<usize>,
     pub turns: i32,
     pub lengths: [u16; MAX_SNAKES],
+    /// How each snake was eliminated, or `Alive` if it survived.
+    pub deaths: [Death; MAX_SNAKES],
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -427,6 +429,7 @@ pub fn play(setup: &Setup, agents: &mut [&mut dyn Agent], seed: u64) -> GameResu
         winner,
         turns,
         lengths: state.len,
+        deaths: state.death,
     }
 }
 

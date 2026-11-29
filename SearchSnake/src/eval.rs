@@ -30,9 +30,25 @@ pub struct Weights {
     pub trap_hard: i32,
     /// Per unit of length lead, clamped by `length_cap`.
     pub length: i32,
+    /// Per unit of length *deficit*. Separate from `length` because the two are
+    /// not mirror images: being a segment short hands the opponent every
+    /// contested square and every head-to-head, while being a segment long is
+    /// merely useful. Measured deaths are dominated by lost head-to-heads, so
+    /// this is the term that matters.
+    pub length_deficit: i32,
     pub length_cap: i32,
-    /// Per step to the nearest food while hungry or out-lengthed.
+    /// How far ahead on length we try to stay before easing off food, in games
+    /// with two or more rivals.
+    pub length_margin: i32,
+    /// Per step to the nearest food while hungry or out-lengthed, with two or
+    /// more rivals on the board.
     pub food_urgent: i32,
+    /// The same, one-on-one. Measured separately because the two formats want
+    /// opposite things: with three rivals, length is what keeps you alive
+    /// through collisions, while in a duel extra length is mostly a liability
+    /// and area control decides it. Chasing food hard in a duel measured
+    /// *worse* than not.
+    pub food_urgent_duel: i32,
     /// Per step to the nearest food while comfortable.
     pub food_idle: i32,
     /// Food is further away than our remaining health.
@@ -52,6 +68,10 @@ pub struct Weights {
     pub hazard: i32,
     /// Per opponent already eliminated.
     pub survivor: i32,
+    /// Sitting against a wall, where half the escape routes are gone.
+    pub edge: i32,
+    /// Per food lying inside our own territory.
+    pub food_owned: i32,
 }
 
 impl Default for Weights {
@@ -66,8 +86,11 @@ impl Weights {
         trap: 700,
         trap_hard: 2500,
         length: 180,
+        length_deficit: 320,
         length_cap: 10,
-        food_urgent: 60,
+        length_margin: 2,
+        food_urgent: 130,
+        food_urgent_duel: 60,
         food_idle: 6,
         starvation: 6000,
         health: 3,
@@ -78,16 +101,21 @@ impl Weights {
         center: 8,
         hazard: 60,
         survivor: 4000,
+        edge: 35,
+        food_owned: 40,
     };
 
     /// Field order used by the arena's weight tuner.
-    pub const FIELDS: [&'static str; 16] = [
+    pub const FIELDS: [&'static str; 21] = [
         "area",
         "trap",
         "trap_hard",
         "length",
+        "length_deficit",
         "length_cap",
+        "length_margin",
         "food_urgent",
+        "food_urgent_duel",
         "food_idle",
         "starvation",
         "health",
@@ -98,6 +126,8 @@ impl Weights {
         "center",
         "hazard",
         "survivor",
+        "edge",
+        "food_owned",
     ];
 
     pub fn get(&self, field: &str) -> Option<i32> {
@@ -106,8 +136,11 @@ impl Weights {
             "trap" => self.trap,
             "trap_hard" => self.trap_hard,
             "length" => self.length,
+            "length_deficit" => self.length_deficit,
             "length_cap" => self.length_cap,
+            "length_margin" => self.length_margin,
             "food_urgent" => self.food_urgent,
+            "food_urgent_duel" => self.food_urgent_duel,
             "food_idle" => self.food_idle,
             "starvation" => self.starvation,
             "health" => self.health,
@@ -118,6 +151,8 @@ impl Weights {
             "center" => self.center,
             "hazard" => self.hazard,
             "survivor" => self.survivor,
+            "edge" => self.edge,
+            "food_owned" => self.food_owned,
             _ => return None,
         })
     }
@@ -128,8 +163,11 @@ impl Weights {
             "trap" => self.trap = value,
             "trap_hard" => self.trap_hard = value,
             "length" => self.length = value,
+            "length_deficit" => self.length_deficit = value,
             "length_cap" => self.length_cap = value.max(1),
+            "length_margin" => self.length_margin = value.clamp(0, 10),
             "food_urgent" => self.food_urgent = value,
+            "food_urgent_duel" => self.food_urgent_duel = value,
             "food_idle" => self.food_idle = value,
             "starvation" => self.starvation = value,
             "health" => self.health = value,
@@ -140,6 +178,8 @@ impl Weights {
             "center" => self.center = value,
             "hazard" => self.hazard = value,
             "survivor" => self.survivor = value,
+            "edge" => self.edge = value,
+            "food_owned" => self.food_owned = value,
             _ => return false,
         }
         true
@@ -155,6 +195,19 @@ pub fn evaluate(
     w: &Weights,
     scratch: &mut Scratch,
 ) -> i32 {
+    evaluate_with(state, rules, me, w, true, scratch)
+}
+
+/// [`evaluate`], with the concave length curve switchable so the arena can
+/// measure whether it is actually an improvement over a linear term.
+pub fn evaluate_with(
+    state: &State,
+    rules: &Rules,
+    me: usize,
+    w: &Weights,
+    log_length: bool,
+    scratch: &mut Scratch,
+) -> i32 {
     let n = rules.n as usize;
     let my_len = state.len[me] as i32;
     let my_head = state.head[me];
@@ -163,7 +216,9 @@ pub fn evaluate(
 
     let mut best_opp_area = 0;
     let mut best_opp_len = 0;
+    let mut best_opp_food = 0;
     let mut dead_opponents = 0;
+    let mut rivals = 0;
     for o in 0..n {
         if o == me {
             continue;
@@ -174,7 +229,15 @@ pub fn evaluate(
         }
         best_opp_area = best_opp_area.max(v.area[o]);
         best_opp_len = best_opp_len.max(state.len[o] as i32);
+        best_opp_food = best_opp_food.max(v.food_owned[o]);
+        rivals += 1;
     }
+
+    // The two formats reward opposite things, and the duel measurements were
+    // unambiguous that the terms below help only when the board is crowded:
+    // every one of them scored at or under even one-on-one. So a duel gets the
+    // evaluation that measured 92.5%, unchanged.
+    let crowded = rivals >= 2;
 
     let mut score = 0i32;
 
@@ -199,17 +262,35 @@ pub fn evaluate(
     }
 
     // --- Length race ------------------------------------------------------
+    // Diminishing returns, not linear. The first spare segment is decisive —
+    // it flips every head-to-head in our favour — while the tenth mostly just
+    // makes us harder to fit in our own territory. A linear term overvalues
+    // hoarding food we do not need.
     let lead = (my_len - best_opp_len).clamp(-w.length_cap, w.length_cap);
-    score += w.length * lead;
+    let scale = if crowded && lead < 0 {
+        w.length_deficit
+    } else {
+        w.length
+    };
+    score += if log_length && crowded {
+        scale * length_curve(lead) / 100
+    } else {
+        scale * lead
+    };
 
     // --- Food and health --------------------------------------------------
     if !rules.constrictor {
         let health = state.health[me] as i32;
         score += w.health * health;
         let fd = v.food_dist[me];
-        // Eating matters when we are low, or when a rival can beat us in a
-        // head-to-head and we need the length to change that.
-        let hungry = health < 40 || my_len <= best_opp_len;
+        // Parity is not enough when several rivals can run into us: at equal
+        // length every contact is a mutual kill, and one bite by an opponent
+        // turns it into a loss. With three rivals that dominated the measured
+        // deaths, so treat "level" as hungry and stay a margin ahead. In a
+        // duel the same appetite measured *worse* — extra length is mostly a
+        // liability there and area control decides it — so it is not applied.
+        let margin = if crowded { w.length_margin } else { 0 };
+        let hungry = health < 40 || my_len <= best_opp_len + margin;
         if fd == UNREACHABLE {
             if health < 30 {
                 score -= w.starvation;
@@ -218,7 +299,21 @@ pub fn evaluate(
             if fd >= health {
                 score -= w.starvation;
             }
-            score -= if hungry { w.food_urgent } else { w.food_idle } * fd;
+            let urgency = if !hungry {
+                w.food_idle
+            } else if crowded {
+                w.food_urgent
+            } else {
+                w.food_urgent_duel
+            };
+            score -= urgency * fd;
+        }
+        // Food we reach first is food we can take on our own schedule, which
+        // is worth more than food that merely happens to be close. This also
+        // counteracts area control's pull away from food at the board edge --
+        // a documented failure mode of control-heavy evaluations.
+        if crowded {
+            score += w.food_owned * (v.food_owned[me] - best_opp_food);
         }
     }
 
@@ -255,10 +350,36 @@ pub fn evaluate(
     if state.hazard.contains(my_head) {
         score -= w.hazard;
     }
+    // Hugging a wall halves your escape routes and is how snakes get pinned.
+    if crowded && !rules.wrapped {
+        let (hx, hy) = rules.xy(my_head);
+        let on_edge = hx == 0
+            || hy == 0
+            || hx == rules.width as i32 - 1
+            || hy == rules.height as i32 - 1;
+        if on_edge {
+            score -= w.edge;
+        }
+    }
 
     score += w.survivor * dead_opponents;
 
     score.clamp(-EVAL_LIMIT, EVAL_LIMIT)
+}
+
+/// `ln(1 + n) * 100`, tabulated. Concave, so each extra segment of length
+/// advantage is worth less than the one before.
+fn length_curve(lead: i32) -> i32 {
+    const LN: [i32; 21] = [
+        0, 69, 110, 139, 161, 179, 195, 208, 219, 230, 240, 248, 256, 264, 271, 277, 283, 289,
+        294, 300, 304,
+    ];
+    let magnitude = LN[(lead.abs() as usize).min(LN.len() - 1)];
+    if lead < 0 {
+        -magnitude
+    } else {
+        magnitude
+    }
 }
 
 #[cfg(test)]

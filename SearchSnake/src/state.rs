@@ -260,6 +260,33 @@ pub struct State {
     /// Bitmask of snakes still in the game.
     pub alive: u8,
     pub turn: i32,
+    /// Why each snake was eliminated, for diagnostics. Knowing *how* a snake
+    /// loses is the difference between tuning the search and finding a bug.
+    pub death: [Death; MAX_SNAKES],
+}
+
+/// How a snake was eliminated.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Death {
+    Alive,
+    Wall,
+    Starved,
+    Body,
+    HeadToHeadLost,
+    HeadToHeadDrawn,
+}
+
+impl Death {
+    pub fn label(self) -> &'static str {
+        match self {
+            Death::Alive => "alive",
+            Death::Wall => "wall",
+            Death::Starved => "starved",
+            Death::Body => "body",
+            Death::HeadToHeadLost => "h2h lost",
+            Death::HeadToHeadDrawn => "h2h drawn",
+        }
+    }
 }
 
 impl State {
@@ -275,6 +302,7 @@ impl State {
             health: [0; MAX_SNAKES],
             alive: 0,
             turn: 0,
+            death: [Death::Alive; MAX_SNAKES],
         }
     }
 
@@ -432,13 +460,17 @@ impl State {
                         new_dupes[s] += 1;
                     }
                 }
-                None => doomed |= 1 << s, // left the board
+                None => {
+                    doomed |= 1 << s; // left the board
+                    self.death[s] = Death::Wall;
+                }
             }
         }
 
         for s in 0..n {
             if self.is_alive(s) && doomed & (1 << s) == 0 && new_health[s] <= 0 {
                 doomed |= 1 << s;
+                self.death[s] = Death::Starved;
             }
         }
 
@@ -454,6 +486,7 @@ impl State {
             let h = new_head[s];
             if self.body_at(h, t, standing, &new_len, &new_dupes) {
                 collided |= 1 << s;
+                self.death[s] = Death::Body;
                 continue;
             }
             for o in 0..n {
@@ -462,6 +495,11 @@ impl State {
                 }
                 if new_head[o] == h && new_len[s] <= new_len[o] {
                     collided |= 1 << s;
+                    self.death[s] = if new_len[s] == new_len[o] {
+                        Death::HeadToHeadDrawn
+                    } else {
+                        Death::HeadToHeadLost
+                    };
                     break;
                 }
             }

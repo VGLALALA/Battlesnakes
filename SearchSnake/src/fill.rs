@@ -33,6 +33,10 @@ pub struct Voronoi {
     /// Distance to the nearest food this snake reaches before anyone else,
     /// or [`UNREACHABLE`].
     pub food_dist: [i32; MAX_SNAKES],
+    /// Food lying inside this snake's own territory. Food it reaches first is
+    /// food it can take whenever it likes, which is worth more than food that
+    /// merely happens to be nearby.
+    pub food_owned: [i32; MAX_SNAKES],
 }
 
 impl Voronoi {
@@ -41,6 +45,7 @@ impl Voronoi {
             area: [0; MAX_SNAKES],
             cells: [0; MAX_SNAKES],
             food_dist: [UNREACHABLE; MAX_SNAKES],
+            food_owned: [0; MAX_SNAKES],
         }
     }
 }
@@ -179,8 +184,11 @@ pub fn voronoi(state: &State, rules: &Rules, scratch: &mut Scratch) -> Voronoi {
             let si = s as usize;
             out.area[si] += weight(state, cell);
             out.cells[si] += 1;
-            if state.food.contains(cell) && out.food_dist[si] == UNREACHABLE {
-                out.food_dist[si] = depth;
+            if state.food.contains(cell) {
+                out.food_owned[si] += 1;
+                if out.food_dist[si] == UNREACHABLE {
+                    out.food_dist[si] = depth;
+                }
             }
             scratch.next.push((cell, s));
         }

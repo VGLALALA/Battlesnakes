@@ -11,6 +11,11 @@ pub struct Request {
     pub me: usize,
     /// Per-move deadline the engine advertises, in milliseconds.
     pub timeout_ms: i64,
+    /// What the engine measured our *previous* reply to cost, end to end, in
+    /// milliseconds. Zero on the first turn. Comparing this against how long
+    /// we actually spent thinking is the only way to observe network overhead
+    /// from inside the server.
+    pub latency_ms: i64,
     pub turn: i32,
 }
 
@@ -112,12 +117,23 @@ pub fn parse_request(body: &str) -> Result<Request, String> {
     }
 
     let timeout_ms = root.int_or(&["game", "timeout"], 500);
+    // The engine sends latency as a string, and as "" on the first turn.
+    let latency_ms = root
+        .get("you")
+        .and_then(|you| you.get("latency"))
+        .and_then(|l| match l {
+            Json::Str(text) => text.trim().parse::<i64>().ok(),
+            Json::Num(n) => Some(*n as i64),
+            _ => None,
+        })
+        .unwrap_or(0);
 
     Ok(Request {
         rules,
         state,
         me,
         timeout_ms,
+        latency_ms,
         turn,
     })
 }
